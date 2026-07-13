@@ -1,179 +1,87 @@
 # Cloud Agent
 
-Cloud Agent is a self-hosted AWS workflow that turns actionable production log failures into approved, tested, and reviewed GitHub pull requests.
+Cloud Agent is an effort to build an engineering agent that can observe running systems, recognize actionable failures, and carry a fix from incident discovery to a human-approved code change.
 
-It has exactly three Lambda agents:
+The long-term intent is for Cloud Agent to work across **all clouds and workloads**. It should not matter whether an application runs on AWS, Azure, Google Cloud, Kubernetes, a private data center, or a developer-managed server. It should be able to consume the operational signals available in that environment, preserve a clear incident history, work within the repository's own rules, and involve people at the decisions that require human judgment.
 
-1. **Watcher** analyzes S3 logs and stores deduplicated incident metadata in DynamoDB.
-2. **Implementer** creates a GitHub issue, waits for approval, runs a complete implementation in CodeBuild, and opens a draft pull request.
-3. **Reviewer** reviews the draft, writes a Markdown report, requests repairs when necessary, or marks the pull request ready for human review.
+Cloud Agent is meant to connect two workflows that are usually separate:
 
-Cloud Agent never merges or deploys code automatically.
+1. Operations discovers and investigates a problem.
+2. Engineering creates, tests, reviews, and ships the correction.
 
-## Currently supported
+The goal is not unrestricted self-healing. The goal is a dependable path from evidence to resolution: detect the problem, explain it, request approval, implement a bounded change, verify it, review it, and hand the final decision to a person.
 
-### Watcher and incident state
+## Current status
 
-- Hourly scanning of UTF-8 text logs beneath a configurable S3 prefix
-- Configurable lookback window, files per run, and bytes per file
-- Redaction of common credentials, authorization headers, AWS access keys, and email addresses
-- Structured incident analysis through the OpenAI Responses API
-- Filtering of informational and low-severity results
-- Stable incident IDs based on S3 bucket, object key, and ETag
-- Duplicate suppression before another LLM request is made
-- DynamoDB state with point-in-time recovery and a status index
+**Only AWS is supported today.**
 
-### GitHub issues and approval
+The current release is an AWS-first implementation of the broader Cloud Agent idea. It handles text log dumps stored in S3 and works with one GitHub repository per deployment.
 
-- One GitHub.com repository per deployment
-- Fine-grained GitHub token stored in AWS Secrets Manager
-- Issue creation with incident summary, evidence, probable cause, and candidate files
-- Idempotent issue recovery using a hidden incident marker
-- Human implementation approval through a configurable issue label (`agent-approved` by default)
-- Persisted intermediate states to prevent duplicate issues, builds, and pull requests
+At a high level, it currently supports:
 
-### Complete implementation
+- detecting actionable incidents from recent logs;
+- recording incident state and avoiding duplicate work;
+- opening a GitHub issue with evidence and a probable cause;
+- waiting for a human approval label before changing code;
+- inspecting the repository and implementing multi-file changes in an isolated build environment;
+- running repository-defined formatting, build, lint, and test commands;
+- opening a draft pull request with the implementation and test evidence;
+- reviewing the pull request, requesting bounded repair attempts, and producing a Markdown review;
+- marking a satisfactory draft ready for human review;
+- leaving merge and deployment decisions to people.
 
-- Isolated, non-privileged CodeBuild worker
-- Repository clone and incident-specific branch creation
-- Recovery of an existing implementation branch
-- Repository tree inspection and incident-derived source search
-- Loading of relevant source files before implementation
-- Creation, replacement, and deletion of text files
-- Up to 25 file operations per model response
-- Maximum generated file size of 500 KB
-- Mandatory protection for GitHub workflows, Cloud Agent policy, environment files, and common private-key formats
-- Repository-defined path allowlists and additional protected paths
-- Repository-defined formatting, linting, build, and test commands
-- Basic test-command detection for Node.js, Python, and Go
-- Bounded LLM-assisted repair iterations after command failures
-- Commit and push only after configured commands pass
-- DynamoDB progress, test evidence, error, and completion updates
+This is an early implementation, not a finished cross-cloud platform. Azure, Google Cloud, Kubernetes-native signals, other observability systems, multiple repositories, automatic deployment, and production rollback are not supported yet.
 
-### Pull requests and review
+## How the AWS implementation works
 
-- Draft pull-request creation linked to the incident issue
-- Existing pull-request recovery by branch
-- Scheduled review of changed-file metadata and textual patches
-- Review for correctness, security, regressions, tests, and incident resolution
-- Markdown review artifact stored beneath `reviews/` in S3
-- Review comment posted to GitHub
-- `CHANGES_REQUESTED` repair loop using the review document as input
-- Two automated review-repair rounds before human escalation
-- Draft-to-ready transition when no blocking issue is found
-- Human-controlled approval and merge
+The present implementation is intentionally small:
 
-### Operational safeguards
+- a **Watcher Lambda** reads S3 logs and stores incidents in DynamoDB;
+- an **Implementer Lambda** manages GitHub approval, starts a CodeBuild worker, and creates a draft pull request;
+- a **Reviewer Lambda** reviews the change, stores a Markdown report in S3, and either requests repairs or marks the draft ready;
+- **CodeBuild** provides the isolated repository workspace used to inspect files, change code, run checks, commit, and push;
+- **Secrets Manager** stores the OpenAI and GitHub credentials;
+- **AWS CDK** defines the infrastructure.
 
-- Separate roles and log groups for all three Lambdas
-- Resource-scoped DynamoDB, S3, Secrets Manager, and CodeBuild permissions
-- Conditional DynamoDB transitions for overlapping invocations
-- Retained incident table when the stack is deleted
-- One-month Lambda log retention
-- Synthesized IAM validation that rejects dangerous action families
-- No automatic merge, deployment, rollback, infrastructure mutation, or production command execution
-
-## Not currently supported
-
-- Direct CloudWatch Logs, OpenSearch, Datadog, Splunk, or OpenTelemetry ingestion
-- Real-time webhooks; agents currently poll on schedules
-- Multiple repositories from one deployment
-- GitHub Enterprise Server cloning
-- GitHub App authentication
-- Binary file changes or generated files larger than 500 KB
-- More than 100 changed files in one review pass
-- Privileged Docker-in-Docker builds
-- Automatic merge, deployment, rollback, or production remediation
-- A custom dashboard or approval UI
-- Immutable status-event history; DynamoDB stores the latest state and accumulated workflow fields
-- Guaranteed diagnosis when logs do not contain enough evidence
-
-## Architecture
+The state flow is:
 
 ```text
-S3 logs -> Watcher -> DynamoDB -> Implementer -> GitHub issue
-                                      | approved label
-                                      v
-                                 CodeBuild worker
-                                      | tested branch
-                                      v
-                                 draft GitHub PR
-                                      v
-                                  Reviewer
-                                   /     \
-                         repair branch    ready for human review
+logs -> incident -> GitHub issue -> human approval -> implementation
+     -> tests -> draft pull request -> automated review -> human review
 ```
 
-## Incident lifecycle
+Cloud Agent never merges or deploys automatically.
 
-```text
-DETECTED
--> CREATING_ISSUE
--> WAITING_IMPLEMENTATION_APPROVAL
--> STARTING_BUILD
--> BUILD_RUNNING
--> WORKER_SUCCEEDED
--> CREATING_PR
--> PR_CREATED
--> REVIEWING
--> CHANGES_REQUESTED -> BUILD_RUNNING -> PR_CREATED
--> READY_FOR_HUMAN_REVIEW
-```
+## Repository rules
 
-Terminal exception states include `NEEDS_HUMAN_TRIAGE`, `IMPLEMENTATION_FAILED`, and `REVIEW_FAILED`.
-
-## Repository policy
-
-Add `.cloud-agent.json` to the target repository:
+A target repository can include `.cloud-agent.json` to define where Cloud Agent may work and which commands must pass:
 
 ```json
 {
-  "allowed_paths": ["src/*", "tests/*", "package.json"],
-  "protected_paths": [".github/workflows/*", ".cloud-agent.json", ".env*", "*.pem", "*.key"],
-  "test_commands": ["npm ci", "npm run lint", "npm test", "npm run build"],
+  "allowed_paths": ["src/*", "tests/*"],
+  "protected_paths": [".github/workflows/*", ".env*", "*.pem", "*.key"],
+  "test_commands": ["npm run lint", "npm test", "npm run build"],
   "max_repair_iterations": 2
 }
 ```
 
-For production, commit an explicit policy with deterministic commands. Cloud Agent always protects `.cloud-agent.json`, GitHub workflows, environment files, and common private-key formats even when omitted from `protected_paths`.
-
-## Required secrets
-
-OpenAI secret:
-
-```json
-{"OPENAI_API_KEY":"sk-..."}
-```
-
-GitHub secret:
-
-```json
-{
-  "token": "github_pat_...",
-  "owner": "your-org",
-  "repo": "your-repository",
-  "base_branch": "main"
-}
-```
-
-The token needs Issues, Pull requests, and Contents read/write access only for the target repository. Branch protection should require human approval and required status checks.
-
-CodeBuild executes commands from the approved repository. Only onboard repositories whose default branch and `.cloud-agent.json` are trusted. Git credentials are removed from disk before repository commands run, but the CodeBuild AWS role can access its configured secrets.
+Cloud Agent always protects its policy file, GitHub workflows, environment files, and common private-key formats. The implementation worker is intentionally non-privileged, and automated review repairs are bounded.
 
 ## Build and verify
 
-Prerequisites: Node.js 20+, npm, `uv`, Python 3.12, Git, and the AWS CLI. Docker is not required.
+Prerequisites are Node.js 20 or newer, npm, `uv`, Python 3.12, Git, and the AWS CLI.
 
 ```bash
-cd ~/projects/cloud-agent
+git clone https://github.com/sarthakjain3006/cloud-agent.git
+cd cloud-agent
 nvm use
 npm install
 npm run verify
 ```
 
-`npm run verify` runs the local tests, builds the Lambda asset, exercises the packaged OpenAI SDK through an in-memory transport, compiles CDK, synthesizes CloudFormation, and validates resources and IAM policies.
+## Deploy on AWS
 
-## Deploy
+Create an S3 bucket, an OpenAI API-key secret, and a GitHub secret containing a fine-grained token plus the target repository coordinates. Then deploy with CDK:
 
 ```bash
 aws sts get-caller-identity
@@ -182,12 +90,17 @@ npx cdk bootstrap
 npx cdk deploy \
   --parameters LogBucketName=YOUR_BUCKET \
   --parameters OpenAISecretArn=YOUR_OPENAI_SECRET_ARN \
-  --parameters GitHubSecretArn=YOUR_GITHUB_SECRET_ARN \
-  --parameters ImplementationApprovalLabel=agent-approved
+  --parameters GitHubSecretArn=YOUR_GITHUB_SECRET_ARN
 ```
 
-Upload log dumps beneath `logs/`. Cloud Agent writes review documents beneath `reviews/` in the same bucket.
+The GitHub token needs Issues, Pull requests, and Contents read/write access only for the target repository. Branch protection should continue to require human approval and the repository's normal status checks.
+
+## Direction
+
+The AWS implementation is the first adapter, not the intended boundary of the project. Future work should separate the common incident and change lifecycle from provider-specific integrations so additional clouds, workload platforms, observability sources, source-control systems, and execution environments can participate without changing the core model.
+
+The desired end state is one consistent agent workflow across heterogeneous infrastructure, with evidence, approval, verification, and accountability preserved regardless of where a workload runs.
 
 ## License
 
-Cloud Agent is licensed under the [MIT License](LICENSE).
+Cloud Agent is available under the [MIT License](LICENSE).
