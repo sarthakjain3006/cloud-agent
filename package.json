@@ -1,0 +1,35 @@
+{
+  "name": "cloud-agent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AWS incident-to-pull-request automation with watcher, implementer, and reviewer agents",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sarthakjain3006/cloud-agent.git"
+  },
+  "keywords": ["aws", "agents", "incident-response", "github", "openai", "cdk"],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "clean": "rm -rf dist cdk.out",
+    "bundle": "bash scripts/bundle-lambda.sh",
+    "build": "npm run bundle && tsc --noEmit",
+    "synth": "npm run build && cdk synth",
+    "deploy": "npm run build && cdk deploy",
+    "test": "python3 -m unittest discover -s tests -v",
+    "test:packaged": "AWS_EC2_METADATA_DISABLED=true AWS_DEFAULT_REGION=us-east-1 PYTHONPATH=dist/lambda python3.12 tests/packaged_smoke.py",
+    "verify": "npm test && npm run build && npm run test:packaged && cdk synth --quiet && node scripts/validate-synth.js"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "2.261.0",
+    "constructs": "^10.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "aws-cdk": "2.1130.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.8.0"
+  }
+}

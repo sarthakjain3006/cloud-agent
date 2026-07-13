@@ -1,0 +1,14 @@
+[project]
+name = "cloud-agent"
+version = "1.0.0"
+description = "AWS incident-to-pull-request automation"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+  "boto3==1.43.46",
+  "openai==2.45.0",
+]
+
+[dependency-groups]
+dev = []

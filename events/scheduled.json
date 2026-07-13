@@ -1,0 +1,11 @@
+{
+  "version": "0",
+  "id": "local-test",
+  "detail-type": "Scheduled Event",
+  "source": "aws.events",
+  "account": "123456789012",
+  "time": "2026-07-13T12:00:00Z",
+  "region": "us-east-1",
+  "resources": [],
+  "detail": {}
+}
